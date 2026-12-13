@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>เข้าสู่ระบบ · รูปหน้างาน</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="login">
+  <span class="brand">รูปหน้างาน</span>
+  <h1>เข้าสู่ระบบ</h1>
+  <p>ใช้บัญชีที่ผู้ดูแลระบบสร้างให้</p>
+  <form id="f" novalidate>
+    <div class="f"><label for="u">ชื่อผู้ใช้</label><input class="field" id="u" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
+    <div class="f"><label for="p">รหัสผ่าน</label><input class="field" id="p" type="password" autocomplete="current-password" required></div>
+    <button class="btn full" id="go">เข้าสู่ระบบ</button>
+    <div class="msg bad" id="e" role="alert" hidden></div>
+  </form>
+</div>
+<script src="/static/login.js"></script>
+</body>
+</html>

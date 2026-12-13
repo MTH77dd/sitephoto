@@ -1,0 +1,19 @@
+# SITE_ADDRESS มาจากไฟล์ .env
+#   บน VM ทดสอบในวง Wi-Fi :  :80                 (http ธรรมดา ใช้กับข้อมูลจำลองเท่านั้น)
+#   บน Cloud               :  photos.example.com  (Caddy ขอใบรับรอง HTTPS จาก Let's Encrypt ให้อัตโนมัติ)
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	# จำกัดขนาดคำขอ (อัปโหลดทีละ 1 รูป)
+	request_body {
+		max_size 40MB
+	}
+
+	header {
+		-Server
+	}
+
+	reverse_proxy app:8000
+
+	log
+}

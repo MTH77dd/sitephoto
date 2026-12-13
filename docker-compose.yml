@@ -1,0 +1,37 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - appdata:/data              # ฐานข้อมูล + รูปทั้งหมดอยู่ที่นี่ที่เดียว
+    expose:
+      - "8000"                     # เปิดให้ Caddy เท่านั้น ไม่เปิดออกนอกเครื่อง
+    read_only: true                # ระบบไฟล์ของคอนเทนเนอร์อ่านอย่างเดียว เขียนได้แค่ /data
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data           # ใบรับรอง HTTPS
+      - caddy_config:/config
+
+volumes:
+  appdata:
+  caddy_data:
+  caddy_config:

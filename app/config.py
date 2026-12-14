@@ -32,12 +32,13 @@ COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "auto").strip().lower()
 
 THUMB_SIZE = 480
 
+# ประเภทการไปหน้างานที่เลือกได้ตอนอัปโหลด
+# ประเภทที่เอาออกจากรายการนี้จะถูกปิด (ไม่ให้อัปโหลดใหม่) แต่รูปเก่าที่เคยอัปไว้ยังดูและดาวน์โหลดได้
 VISIT_TYPES = [
     ("SURVEY", "Survey"),
     ("ONSVC5G", "On Service 5G"),
     ("ONSVC4G", "On Service 4G"),
     ("FIBER", "ภาพสายหัวต่อ Fiber"),
-    ("BASESTATION", "ภาพ Base Station ของ AIS"),
 ]
 
 

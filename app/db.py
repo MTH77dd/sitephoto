@@ -112,6 +112,13 @@ def init() -> None:
                 "INSERT OR IGNORE INTO visit_types(code, name, sort) VALUES (?,?,?)",
                 (code, name, i),
             )
+            conn.execute("UPDATE visit_types SET name = ?, sort = ?, active = 1 WHERE code = ?", (name, i, code))
+        # ปิดประเภทที่ไม่อยู่ในรายการแล้ว (ไม่ลบ เพื่อให้รูปเก่าที่อ้างถึงยังแสดงได้)
+        active_codes = [code for code, _ in config.VISIT_TYPES]
+        conn.execute(
+            f"UPDATE visit_types SET active = 0 WHERE code NOT IN ({','.join('?' * len(active_codes))})",
+            active_codes,
+        )
         conn.execute("DELETE FROM sessions WHERE expires_at < datetime('now')")
         conn.commit()
     finally:

@@ -11,6 +11,7 @@ let ME = null;                       // ข้อมูลผู้ใช้ + c
 let siteNo = '', site = null, lookup = 'idle';   // idle | loading | found | missing | error
 let picks = [], uid = 0, busy = false, sel = new Set(), tab = 'up', foldTouched = false, lookupSeq = 0;
 let nameFromSite = false;            // ชื่อในช่องมาจาก Site ที่ค้นเจอ (ไม่ใช่ผู้ใช้พิมพ์เอง)
+let savingDir = false;               // กำลังบันทึกลงโฟลเดอร์อยู่
 
 // ---------- เรียก API ----------
 async function api(path, opts = {}) {
@@ -176,6 +177,7 @@ function renderBar() {
   if (!foldTouched) $('#fold').value = site ? clean(site.non_mobile_no + (site.name ? ' ' + site.name : '')) : '';
   $('#selc').textContent = `เลือกแล้ว ${sel.size} รูป`;
   $('#del').hidden = ME?.user.role !== 'admin';
+  $('#savedir').disabled = $('#zip').disabled = savingDir;
 }
 function renderAll() { renderStatus(); renderUpload(); renderView(); renderBar(); }
 
@@ -309,6 +311,63 @@ $('#zip').addEventListener('click', () => {
   $('#toast').textContent = `กำลังเตรียม ZIP ${sel.size} รูป เบราว์เซอร์จะเริ่มดาวน์โหลดเอง`;
   location.href = '/api/zip?' + q.toString();     // ให้เบราว์เซอร์ดาวน์โหลดเอง ไม่ต้องเก็บไฟล์ใหญ่ไว้ในหน่วยความจำ
 });
+// ---------- บันทึกลงโฟลเดอร์ในเครื่องโดยตรง (Chrome/Edge บนคอมพิวเตอร์, ต้องเป็น https หรือ localhost) ----------
+const canSaveDir = 'showDirectoryPicker' in window && window.isSecureContext;
+if (canSaveDir) {
+  $('#savedir').hidden = false;
+  $('#zip').classList.add('ghost');                 // ให้ปุ่มบันทึกลงโฟลเดอร์เป็นปุ่มหลัก
+  $('#foldhint').textContent = 'ระบบจะสร้างโฟลเดอร์ชื่อนี้ในตำแหน่งที่คุณเลือก แล้วบันทึกรูปต้นฉบับขนาดเดิมลงไป (หรือดาวน์โหลดเป็น ZIP ชื่อเดียวกัน)';
+}
+
+// รายการไฟล์ที่เลือก ตั้งชื่อแบบเดียวกับใน ZIP: เลข_ประเภท_วันที่_ลำดับ
+function selectedFiles() {
+  const out = [], visits = [...site.visits].sort((a, b) => a.visit_date.localeCompare(b.visit_date) || a.id - b.id);
+  for (const v of visits) {
+    let n = 0;
+    for (const p of [...v.photos].sort((a, b) => a.id - b.id)) {
+      if (!sel.has(p.id)) continue;
+      n++;
+      out.push({id: p.id, size: p.size_bytes,
+        name: `${site.non_mobile_no}_${v.type_code}_${v.visit_date.replace(/-/g, '')}_${String(n).padStart(2, '0')}.${p.ext}`});
+    }
+  }
+  return out;
+}
+
+$('#savedir').addEventListener('click', async () => {
+  if (!site || !sel.size || savingDir) return;
+  const t = $('#toast'), folder = clean($('#fold').value) || site.non_mobile_no;
+  let root;
+  try {
+    root = await window.showDirectoryPicker({id: 'sitephoto', mode: 'readwrite', startIn: 'downloads'});
+  } catch (e) {
+    if (e?.name !== 'AbortError') t.textContent = 'เลือกโฟลเดอร์นี้ไม่ได้ ลองเลือกโฟลเดอร์อื่น เช่น Downloads หรือ Documents';
+    return;                                          // กดยกเลิก ไม่ต้องแจ้งอะไร
+  }
+  const files = selectedFiles();
+  savingDir = true; renderBar();
+  let ok = 0, fail = 0;
+  try {
+    const dir = await root.getDirectoryHandle(folder, {create: true});
+    for (const f of files) {
+      t.textContent = `กำลังบันทึก ${ok + fail + 1}/${files.length} ลงโฟลเดอร์ "${folder}"…`;
+      try {
+        const r = await fetch(`/api/photos/${f.id}/original`, {credentials: 'same-origin'});
+        if (r.status === 401) { location.replace('/login'); return; }
+        if (!r.ok) throw new Error('http ' + r.status);
+        const w = await (await dir.getFileHandle(f.name, {create: true})).createWritable();
+        await r.body.pipeTo(w);                       // เขียนลงไฟล์ทีละส่วน ไม่ต้องโหลดทั้งไฟล์ไว้ในหน่วยความจำ
+        ok++;
+      } catch (_) { fail++; }
+    }
+    t.textContent = fail
+      ? `บันทึกสำเร็จ ${ok} รูป ไม่สำเร็จ ${fail} รูป ลองกดบันทึกอีกครั้ง (ไฟล์ชื่อเดิมจะถูกเขียนทับ)`
+      : `บันทึก ${ok} รูปลงโฟลเดอร์ "${folder}" แล้ว`;
+  } catch (_) {
+    t.textContent = 'สร้างโฟลเดอร์ไม่สำเร็จ ลองเลือกตำแหน่งอื่น หรือใช้ดาวน์โหลด ZIP แทน';
+  } finally { savingDir = false; renderBar(); }
+});
+
 $('#del').addEventListener('click', async () => {
   if (!sel.size || !confirm(`ลบ ${sel.size} รูปที่เลือกถาวร? ลบแล้วกู้คืนไม่ได้`)) return;
   let fail = 0;

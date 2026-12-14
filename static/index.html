@@ -59,12 +59,13 @@
   <div class="fname">
     <label for="fold">ชื่อโฟลเดอร์ที่ดาวน์โหลด</label>
     <input id="fold" autocomplete="off" maxlength="80" placeholder="ชื่อโฟลเดอร์">
-    <small>รูปทั้งหมดจะอยู่ในโฟลเดอร์ชื่อนี้ ไฟล์ ZIP ใช้ชื่อเดียวกัน ได้ไฟล์ต้นฉบับขนาดเดิม</small>
+    <small id="foldhint">รูปทั้งหมดจะอยู่ในโฟลเดอร์ชื่อนี้ ไฟล์ ZIP ใช้ชื่อเดียวกัน ได้ไฟล์ต้นฉบับขนาดเดิม</small>
   </div>
   <span id="selc"></span>
   <span class="acts">
     <button class="lnk" id="clr">ล้างที่เลือก</button>
     <button class="btn danger small" id="del" hidden>ลบรูปที่เลือก</button>
+    <button class="btn" id="savedir" hidden>บันทึกลงโฟลเดอร์</button>
     <button class="btn" id="zip">ดาวน์โหลด ZIP</button>
   </span>
 </div>

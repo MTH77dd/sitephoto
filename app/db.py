@@ -2,7 +2,7 @@
 import sqlite3
 from contextlib import contextmanager
 
-from . import config
+from . import config, pat_form
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -67,6 +67,43 @@ CREATE TABLE IF NOT EXISTS photos (
 );
 CREATE INDEX IF NOT EXISTS idx_photos_visit ON photos(visit_id);
 
+-- ---------- เฟส 2: เตรียม PAT Document ----------
+CREATE TABLE IF NOT EXISTS form_slots (
+    id           INTEGER PRIMARY KEY,
+    code         TEXT NOT NULL UNIQUE,      -- รหัสช่องตามฟอร์ม เช่น 9.3
+    section      TEXT NOT NULL,
+    section_name TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    label        TEXT NOT NULL,             -- ชื่อสั้นสำหรับตั้งชื่อไฟล์ เช่น Test_Ping
+    sort         INTEGER NOT NULL,
+    active       INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS pat_docs (
+    id          INTEGER PRIMARY KEY,
+    visit_id    INTEGER NOT NULL UNIQUE REFERENCES visits(id) ON DELETE CASCADE,  -- 1 ครั้งที่ไป On Service = 1 PAT
+    created_by  INTEGER REFERENCES users(id),
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    reported_by INTEGER REFERENCES users(id),
+    reported_at TEXT                       -- กรอก Web AIS แล้วเมื่อไร (NULL = ยังไม่กรอก)
+);
+
+CREATE TABLE IF NOT EXISTS pat_items (     -- รูปในแต่ละช่อง (รูปเดียวอยู่ได้หลายช่อง)
+    pat_id   INTEGER NOT NULL REFERENCES pat_docs(id) ON DELETE CASCADE,
+    slot_id  INTEGER NOT NULL REFERENCES form_slots(id),
+    photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (pat_id, slot_id, photo_id)
+);
+
+CREATE TABLE IF NOT EXISTS pat_na (        -- ช่องที่ทำเครื่องหมายว่า "ไม่ใช้กับงานนี้"
+    pat_id  INTEGER NOT NULL REFERENCES pat_docs(id) ON DELETE CASCADE,
+    slot_id INTEGER NOT NULL REFERENCES form_slots(id),
+    PRIMARY KEY (pat_id, slot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pat_items_photo ON pat_items(photo_id);
+
 CREATE TABLE IF NOT EXISTS audit_log (
     id         INTEGER PRIMARY KEY,
     user_id    INTEGER REFERENCES users(id),
@@ -119,6 +156,17 @@ def init() -> None:
             f"UPDATE visit_types SET active = 0 WHERE code NOT IN ({','.join('?' * len(active_codes))})",
             active_codes,
         )
+        # ช่องของฟอร์ม PAT Document: เพิ่มช่องใหม่และอัปเดตชื่อ/ลำดับให้ตรงกับ pat_form.SLOTS
+        for i, (code, section, section_name, name, label) in enumerate(pat_form.SLOTS):
+            conn.execute(
+                """INSERT INTO form_slots(code, section, section_name, name, label, sort, active)
+                   VALUES (?,?,?,?,?,?,1)
+                   ON CONFLICT(code) DO UPDATE SET section=excluded.section, section_name=excluded.section_name,
+                   name=excluded.name, label=excluded.label, sort=excluded.sort, active=1""",
+                (code, section, section_name, name, label, i),
+            )
+        codes = [c[0] for c in pat_form.SLOTS]
+        conn.execute(f"UPDATE form_slots SET active = 0 WHERE code NOT IN ({','.join('?' * len(codes))})", codes)
         conn.execute("DELETE FROM sessions WHERE expires_at < datetime('now')")
         conn.commit()
     finally:

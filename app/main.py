@@ -21,7 +21,7 @@ from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from . import config, db, images, security
+from . import config, db, images, pat_form, security
 from .storage import store
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -183,6 +183,7 @@ def api_me(request: Request):
         "non_mobile_length": config.NON_MOBILE_LENGTH,
         "max_upload_mb": config.MAX_UPLOAD_MB,
         "today": datetime.now(BKK).date().isoformat(),
+        "pat_types": list(pat_form.PAT_VISIT_TYPES),
     }))
 
 
@@ -203,7 +204,7 @@ def site_payload(conn, site) -> dict:
                WHERE p.visit_id = ? ORDER BY p.id""",
             (v["id"],),
         ).fetchall()
-        out.append({**dict(v), "photos": [dict(p) for p in photos]})
+        out.append({**dict(v), "photos": [dict(p) for p in photos], "pat": pat_summary(conn, v["id"])})
     creator = conn.execute("SELECT name FROM users WHERE id = ?", (site["created_by"],)).fetchone()
     return {
         "non_mobile_no": site["non_mobile_no"], "name": site["name"],
@@ -452,6 +453,209 @@ def api_zip(request: Request):
     return resp
 
 
+# ---------------- เฟส 2: เตรียม PAT Document ----------------
+def _pat_types_sql() -> tuple[str, tuple]:
+    return ",".join("?" * len(pat_form.PAT_VISIT_TYPES)), tuple(pat_form.PAT_VISIT_TYPES)
+
+
+def pat_file_name(code: str, label: str, index: int, total: int, ext: str) -> str:
+    """ชื่อไฟล์ตามช่อง: 9.3_Test_Ping.png หรือ 9.3_Test_Ping_02.png เมื่อช่องมีหลายรูป"""
+    return f"{code}_{label}" + (f"_{index:02d}" if total > 1 else "") + f".{ext}"
+
+
+def pat_state(conn, pat_id: int) -> dict | None:
+    pat = conn.execute(
+        """SELECT d.*, v.visit_date, v.site_id, t.name AS type_name, t.code AS type_code,
+                  s.non_mobile_no, s.name AS site_name, ur.name AS reported_by_name
+           FROM pat_docs d JOIN visits v ON v.id = d.visit_id JOIN visit_types t ON t.id = v.type_id
+           JOIN sites s ON s.id = v.site_id LEFT JOIN users ur ON ur.id = d.reported_by
+           WHERE d.id = ?""", (pat_id,)).fetchone()
+    if not pat:
+        return None
+    items: dict[int, list] = {}
+    for r in conn.execute(
+            """SELECT i.slot_id, p.id, p.ext, p.thumb_key IS NOT NULL AS has_thumb
+               FROM pat_items i JOIN photos p ON p.id = i.photo_id
+               WHERE i.pat_id = ? ORDER BY i.slot_id, i.position""", (pat_id,)):
+        items.setdefault(r["slot_id"], []).append(r)
+    na = {r[0] for r in conn.execute("SELECT slot_id FROM pat_na WHERE pat_id = ?", (pat_id,))}
+    slots, missing, filled, na_count = [], [], 0, 0
+    for s in conn.execute("SELECT * FROM form_slots WHERE active = 1 ORDER BY sort"):
+        ph = items.get(s["id"], [])
+        is_na = s["id"] in na and not ph
+        if ph:
+            filled += 1
+        elif is_na:
+            na_count += 1
+        else:
+            missing.append(s["code"])
+        slots.append({
+            "id": s["id"], "code": s["code"], "section": s["section"], "section_name": s["section_name"],
+            "name": s["name"], "na": is_na,
+            "photos": [{"id": p["id"], "has_thumb": bool(p["has_thumb"]), "ext": p["ext"],
+                        "file": pat_file_name(s["code"], s["label"], i + 1, len(ph), p["ext"])}
+                       for i, p in enumerate(ph)],
+        })
+    status = "reported" if pat["reported_at"] else ("ready" if not missing else "draft")
+    return {
+        "id": pat["id"], "visit_id": pat["visit_id"], "visit_date": pat["visit_date"],
+        "type_name": pat["type_name"], "non_mobile_no": pat["non_mobile_no"], "site_name": pat["site_name"],
+        "status": status, "reported_at": pat["reported_at"], "reported_by": pat["reported_by_name"] or "",
+        "updated_at": pat["updated_at"],
+        "summary": {"total": len(slots), "filled": filled, "na": na_count, "missing": missing},
+        "slots": slots,
+    }
+
+
+def pat_summary(conn, visit_id: int) -> dict | None:
+    row = conn.execute("SELECT id FROM pat_docs WHERE visit_id = ?", (visit_id,)).fetchone()
+    if not row:
+        return None
+    st = pat_state(conn, row["id"])
+    return {"id": st["id"], "status": st["status"], "missing": len(st["summary"]["missing"]),
+            "filled": st["summary"]["filled"], "total": st["summary"]["total"]}
+
+
+def api_pat_open(request: Request):
+    """เปิด (หรือสร้างถ้ายังไม่มี) PAT Document ของครั้งที่ไป On Service"""
+    user, bad = guard(request, write=True)
+    if bad:
+        return bad
+    vid = request.path_params["vid"]
+    ph, types = _pat_types_sql()
+    with db.tx() as conn:
+        visit = conn.execute(
+            f"""SELECT v.id, v.type_id, s.non_mobile_no FROM visits v JOIN visit_types t ON t.id = v.type_id
+                JOIN sites s ON s.id = v.site_id WHERE v.id = ? AND t.code IN ({ph})""", (vid, *types)).fetchone()
+        if not visit:
+            return err(404, "เตรียม PAT Document ได้เฉพาะครั้งที่ไป On Service")
+        row = conn.execute("SELECT id FROM pat_docs WHERE visit_id = ?", (vid,)).fetchone()
+        if row:
+            return no_store(JSONResponse(pat_state(conn, row["id"])))
+        try:
+            pid = conn.execute("INSERT INTO pat_docs(visit_id, created_by) VALUES (?,?)", (vid, user["id"])).lastrowid
+        except sqlite3.IntegrityError:          # อีกคนสร้างพร้อมกัน ใช้ของเดิม
+            pid = conn.execute("SELECT id FROM pat_docs WHERE visit_id = ?", (vid,)).fetchone()["id"]
+            return no_store(JSONResponse(pat_state(conn, pid)))
+        # ใช้ช่องที่ "ไม่ใช้กับงานนี้" จาก PAT ล่าสุดเป็นค่าเริ่มต้น (งานประเภทเดียวกันมักใช้ช่องชุดเดิม)
+        last = conn.execute(
+            f"""SELECT d.id FROM pat_docs d JOIN visits v ON v.id = d.visit_id JOIN visit_types t ON t.id = v.type_id
+                WHERE d.id <> ? AND t.code IN ({ph}) ORDER BY d.id DESC LIMIT 1""", (pid, *types)).fetchone()
+        if last:
+            conn.execute("INSERT INTO pat_na(pat_id, slot_id) SELECT ?, slot_id FROM pat_na WHERE pat_id = ?",
+                         (pid, last["id"]))
+        db.audit(conn, user["id"], "pat_create", visit["non_mobile_no"], f"pat={pid} visit={vid}", client_ip(request))
+        return no_store(JSONResponse(pat_state(conn, pid)))
+
+
+def api_pat_get(request: Request):
+    user, bad = guard(request)
+    if bad:
+        return bad
+    with db.tx() as conn:
+        st = pat_state(conn, request.path_params["pid"])
+    return no_store(JSONResponse(st)) if st else err(404, "ไม่พบ PAT Document")
+
+
+async def api_pat_slot(request: Request):
+    """กำหนดรูปของช่องทั้งชุด (ลำดับตาม photo_ids) หรือทำเครื่องหมายว่าไม่ใช้กับงานนี้"""
+    user, bad = guard(request, write=True)
+    if bad:
+        return bad
+    try:
+        body = await request.json()
+        ids = [int(x) for x in body.get("photo_ids", [])]
+        na = bool(body.get("na", False))
+    except Exception:
+        return err(400, "ข้อมูลไม่ถูกต้อง")
+    if len(ids) != len(set(ids)) or len(ids) > 50:
+        return err(400, "รายการรูปไม่ถูกต้อง")
+    if na and ids:
+        return err(400, "ช่องที่มีรูปทำเครื่องหมายว่าไม่ใช้ไม่ได้ ให้เอารูปออกก่อน")
+    pid, sid = request.path_params["pid"], request.path_params["sid"]
+    with db.tx() as conn:
+        pat = conn.execute(
+            """SELECT d.id, v.site_id, s.non_mobile_no FROM pat_docs d JOIN visits v ON v.id = d.visit_id
+               JOIN sites s ON s.id = v.site_id WHERE d.id = ?""", (pid,)).fetchone()
+        slot = conn.execute("SELECT id, code FROM form_slots WHERE id = ? AND active = 1", (sid,)).fetchone()
+        if not pat or not slot:
+            return err(404, "ไม่พบ PAT Document หรือช่องนี้")
+        if ids:   # รูปต้องเป็นของ Site เดียวกันเท่านั้น
+            ok = conn.execute(
+                f"""SELECT COUNT(*) FROM photos p JOIN visits v ON v.id = p.visit_id
+                    WHERE v.site_id = ? AND p.id IN ({",".join("?" * len(ids))})""",
+                (pat["site_id"], *ids)).fetchone()[0]
+            if ok != len(ids):
+                return err(400, "มีรูปที่ไม่ใช่ของ Site นี้")
+        conn.execute("DELETE FROM pat_items WHERE pat_id = ? AND slot_id = ?", (pid, sid))
+        conn.executemany("INSERT INTO pat_items(pat_id, slot_id, photo_id, position) VALUES (?,?,?,?)",
+                         [(pid, sid, p, i) for i, p in enumerate(ids)])
+        conn.execute("DELETE FROM pat_na WHERE pat_id = ? AND slot_id = ?", (pid, sid))
+        if na:
+            conn.execute("INSERT INTO pat_na(pat_id, slot_id) VALUES (?,?)", (pid, sid))
+        conn.execute("UPDATE pat_docs SET updated_at = datetime('now') WHERE id = ?", (pid,))
+        db.audit(conn, user["id"], "pat_slot", pat["non_mobile_no"],
+                 f"pat={pid} {slot['code']}: " + ("ไม่ใช้" if na else f"{len(ids)} รูป {ids}"), client_ip(request))
+        return JSONResponse(pat_state(conn, pid))
+
+
+async def api_pat_reported(request: Request):
+    """ทำเครื่องหมายว่ากรอก Web AIS แล้ว หรือยกเลิก"""
+    user, bad = guard(request, write=True)
+    if bad:
+        return bad
+    try:
+        reported = bool((await request.json()).get("reported"))
+    except Exception:
+        return err(400, "ข้อมูลไม่ถูกต้อง")
+    pid = request.path_params["pid"]
+    with db.tx() as conn:
+        st = pat_state(conn, pid)
+        if not st:
+            return err(404, "ไม่พบ PAT Document")
+        if reported:
+            conn.execute("UPDATE pat_docs SET reported_by = ?, reported_at = datetime('now') WHERE id = ?",
+                         (user["id"], pid))
+        else:
+            conn.execute("UPDATE pat_docs SET reported_by = NULL, reported_at = NULL WHERE id = ?", (pid,))
+        db.audit(conn, user["id"], "pat_reported" if reported else "pat_unreported", st["non_mobile_no"],
+                 f"pat={pid} missing={len(st['summary']['missing'])}", client_ip(request))
+        return JSONResponse(pat_state(conn, pid))
+
+
+def api_pat_zip(request: Request):
+    """ดาวน์โหลดรูปตามช่องฟอร์ม เป็น ZIP ชื่อไฟล์ขึ้นต้นด้วยรหัสช่อง (ไฟล์ต้นฉบับ)"""
+    user, bad = guard(request)
+    if bad:
+        return bad
+    pid = request.path_params["pid"]
+    with db.tx() as conn:
+        st = pat_state(conn, pid)
+        if not st:
+            return err(404, "ไม่พบ PAT Document")
+        files = [(p["file"], p["id"]) for s in st["slots"] for p in s["photos"]]
+        if not files:
+            return err(400, "ยังไม่มีรูปในช่องใด")
+        keys = {r["id"]: r["storage_key"] for r in conn.execute(
+            f"SELECT id, storage_key FROM photos WHERE id IN ({','.join('?' * len(files))})", [f[1] for f in files])}
+        no = st["non_mobile_no"]
+        folder = (clean_folder(request.query_params.get("folder", ""))
+                  or clean_folder(f"{no} {st['site_name']} PAT") or no)
+        db.audit(conn, user["id"], "pat_zip", no, f"pat={pid} {len(files)} files, folder={folder}", client_ip(request))
+
+    fd, tmp_path = tempfile.mkstemp(suffix=".zip", dir=config.TMP_DIR)
+    os.close(fd)
+    with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as zf:
+        for name, photo_id in files:
+            zf.write(store.path(keys[photo_id]), f"{folder}/{name}")
+    ascii_name = re.sub(r"[^A-Za-z0-9._-]", "_", folder) or "pat"
+    resp = FileResponse(tmp_path, media_type="application/zip", background=BackgroundTask(os.unlink, tmp_path))
+    resp.headers["Content-Disposition"] = (
+        f'attachment; filename="{ascii_name}.zip"; filename*=UTF-8\'\'{quote(folder + ".zip")}')
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 # ---------------- Security headers ----------------
 class SecurityHeaders(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
@@ -484,6 +688,11 @@ routes = [
     Route("/api/photos/{id:int}/{kind:str}", api_photo_file),
     Route("/api/photos/{id:int}", api_photo_delete, methods=["DELETE"]),
     Route("/api/zip", api_zip),
+    Route("/api/visits/{vid:int}/pat", api_pat_open, methods=["POST"]),
+    Route("/api/pat/{pid:int}", api_pat_get),
+    Route("/api/pat/{pid:int}/slots/{sid:int}", api_pat_slot, methods=["PUT"]),
+    Route("/api/pat/{pid:int}/reported", api_pat_reported, methods=["POST"]),
+    Route("/api/pat/{pid:int}/zip", api_pat_zip),
     Mount("/static", StaticFiles(directory=STATIC_DIR), name="static"),
 ]
 

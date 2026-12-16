@@ -85,6 +85,47 @@
     <button class="btn" id="zip">ดาวน์โหลด ZIP</button>
   </span>
 </div>
+
+<!-- เฟส 2: หน้าเตรียม PAT Document (จับคู่รูปกับช่องของฟอร์ม AIS) -->
+<section class="patv" id="patv" hidden>
+  <div class="pathead">
+    <button class="lnk" id="patback">&larr; กลับไปรูปของ Site</button>
+    <div class="pattitle"><h2>เตรียม PAT Document</h2><p id="patsub"></p></div>
+    <span class="chip" id="patchip"></span>
+  </div>
+  <div class="patsum">
+    <div class="meter" aria-hidden="true"><i id="patmeter"></i></div>
+    <p id="patcount" role="status" aria-live="polite"></p>
+    <div class="filters" role="group" aria-label="กรองช่อง">
+      <button class="fchip" data-f="all" aria-pressed="true">ทั้งหมด</button>
+      <button class="fchip" data-f="missing" aria-pressed="false">ยังขาด</button>
+      <button class="fchip" data-f="filled" aria-pressed="false">มีรูปแล้ว</button>
+      <button class="fchip" data-f="na" aria-pressed="false">ไม่ใช้</button>
+    </div>
+  </div>
+  <div class="patgrid">
+    <div class="slots" id="slots"></div>
+    <aside class="picker" id="picker" aria-label="เลือกรูปใส่ช่อง">
+      <div class="pickhead">
+        <div><b id="pickttl">เลือกช่องก่อน</b><small id="pickhint">แตะ "+ เพิ่มรูป" ที่ช่องที่ต้องการ แล้วแตะรูปเพื่อใส่หรือเอาออก</small></div>
+        <button class="btn small" id="pickdone">เสร็จ</button>
+      </div>
+      <div class="pickbody" id="pickbody"></div>
+    </aside>
+  </div>
+  <div class="patbar" id="patbar">
+    <div class="fname">
+      <label for="patfold">ชื่อโฟลเดอร์ที่ดาวน์โหลด</label>
+      <input id="patfold" autocomplete="off" maxlength="80">
+    </div>
+    <span class="acts">
+      <button class="btn ghost small" id="patrep"></button>
+      <button class="btn" id="patsave" hidden>บันทึกลงโฟลเดอร์</button>
+      <button class="btn" id="patzip">ZIP ตามช่อง</button>
+    </span>
+    <p class="pattoast" id="pattoast" role="status" aria-live="polite"></p>
+  </div>
+</section>
 </main>
 <script src="/static/app.js"></script>
 </body>

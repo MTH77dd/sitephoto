@@ -14,6 +14,7 @@ let siteNo = '', site = null, lookup = 'idle';   // idle | loading | found | mis
 let picks = [], uid = 0, busy = false, sel = new Set(), tab = 'up', foldTouched = false, lookupSeq = 0;
 let nameFromSite = false;            // ชื่อในช่องมาจาก Site ที่ค้นเจอ (ไม่ใช่ผู้ใช้พิมพ์เอง)
 let savingDir = false;               // กำลังบันทึกลงโฟลเดอร์อยู่
+let pat = null;                      // PAT Document ที่เปิดอยู่ (null = ไม่ได้เปิด)
 
 // ---------- เรียก API ----------
 async function api(path, opts = {}) {
@@ -166,6 +167,8 @@ function renderView() {
     const all = v.photos.length && v.photos.every(p => sel.has(p.id));
     return `<section class="visit"><div class="vh"><h3>${esc(v.type_name)}</h3><span>${fdate(v.visit_date)} มี ${v.photos.length} รูป</span>
       <button class="lnk" data-v="${v.id}">${all ? 'ยกเลิกทั้งครั้งนี้' : 'เลือกทั้งครั้งนี้'}</button></div>
+      ${isPatVisit(v) ? `<div class="patrow">${v.pat ? `<span class="chip ${v.pat.status}">${esc(chipText(v.pat))}</span>` : '<span class="patnote">ใช้รูปชุดนี้กรอก Task PAT Document</span>'}
+        <button class="btn small" data-pat="${v.id}">${v.pat ? 'เปิด PAT Document' : 'เตรียม PAT Document'}</button></div>` : ''}
       <div class="grid">${v.photos.map((p, i) => `<div class="cell">
         <button class="ph" data-p="${p.id}" aria-pressed="${sel.has(p.id)}" aria-label="รูปที่ ${i + 1} ของ ${esc(v.type_name)}" title="${esc(p.original_name)} · ${fmt(p.size_bytes)} · อัปโดย ${esc(p.uploaded_by)}">
           ${p.has_thumb ? `<img src="/api/photos/${p.id}/thumb" alt="" loading="lazy">` : esc(p.ext.toUpperCase())}<span class="ck"></span></button>
@@ -174,7 +177,7 @@ function renderView() {
 }
 
 function renderBar() {
-  const on = (isWide() || tab === 'view') && sel.size > 0;
+  const on = !pat && (isWide() || tab === 'view') && sel.size > 0;
   $('#bar').hidden = !on; $('#main').classList.toggle('withbar', on);
   if (!foldTouched) $('#fold').value = site ? clean(site.non_mobile_no + (site.name ? ' ' + site.name : '')) : '';
   $('#selc').textContent = `เลือกแล้ว ${sel.size} รูป`;
@@ -307,6 +310,8 @@ $('#files').addEventListener('click', e => {
 });
 $('#go').addEventListener('click', startUpload);
 $('#vbody').addEventListener('click', e => {
+  const pt = e.target.closest('[data-pat]');
+  if (pt) return openPat(+pt.dataset.pat);
   const p = e.target.closest('[data-p]'), v = e.target.closest('[data-v]');
   if (p) { const id = +p.dataset.p; sel.has(id) ? sel.delete(id) : sel.add(id); }
   else if (v) {
@@ -347,9 +352,9 @@ function selectedFiles() {
   return out;
 }
 
-$('#savedir').addEventListener('click', async () => {
-  if (!site || !sel.size || savingDir) return;
-  const t = $('#toast'), folder = clean($('#fold').value) || site.non_mobile_no;
+// บันทึกรายการไฟล์ [{id, name}] ลงโฟลเดอร์ชื่อ folder ในตำแหน่งที่ผู้ใช้เลือก
+async function saveFilesToDir(files, folder, t) {
+  if (savingDir) return;
   let root;
   try {
     root = await window.showDirectoryPicker({id: 'sitephoto', mode: 'readwrite', startIn: 'downloads'});
@@ -357,8 +362,7 @@ $('#savedir').addEventListener('click', async () => {
     if (e?.name !== 'AbortError') t.textContent = 'เลือกโฟลเดอร์นี้ไม่ได้ ลองเลือกโฟลเดอร์อื่น เช่น Downloads หรือ Documents';
     return;                                          // กดยกเลิก ไม่ต้องแจ้งอะไร
   }
-  const files = selectedFiles();
-  savingDir = true; renderBar();
+  savingDir = true; renderBar(); renderPatBar();
   let ok = 0, fail = 0;
   try {
     const dir = await root.getDirectoryHandle(folder, {create: true});
@@ -378,7 +382,11 @@ $('#savedir').addEventListener('click', async () => {
       : `บันทึก ${ok} รูปลงโฟลเดอร์ "${folder}" แล้ว`;
   } catch (_) {
     t.textContent = 'สร้างโฟลเดอร์ไม่สำเร็จ ลองเลือกตำแหน่งอื่น หรือใช้ดาวน์โหลด ZIP แทน';
-  } finally { savingDir = false; renderBar(); }
+  } finally { savingDir = false; renderBar(); renderPatBar(); }
+}
+$('#savedir').addEventListener('click', () => {
+  if (!site || !sel.size) return;
+  saveFilesToDir(selectedFiles(), clean($('#fold').value) || site.non_mobile_no, $('#toast'));
 });
 
 $('#del').addEventListener('click', async () => {
@@ -394,6 +402,202 @@ $('#del').addEventListener('click', async () => {
 $('#logout').addEventListener('click', async () => {
   try { await api('/api/logout', {method: 'POST'}); } catch (_) {}
   location.replace('/login');
+});
+
+// =====================================================================
+// เฟส 2: เตรียม PAT Document — จับคู่รูปของ Site กับช่องของฟอร์ม AIS
+// =====================================================================
+let patSlot = null, patFilter = 'all', patFoldTouched = false, patQueue = Promise.resolve(), patPending = 0;
+const isPatVisit = v => (ME?.pat_types || []).includes(v.type_code);
+const chipText = p => p.status === 'reported' ? 'กรอก AIS แล้ว'
+  : p.status === 'ready' ? 'พร้อมกรอก' : `กำลังเตรียม · ขาด ${p.missing} ช่อง`;
+const thumbHtml = p => p.has_thumb ? `<img src="/api/photos/${p.id}/thumb" alt="" loading="lazy">`
+  : `<span class="ext">${esc((p.ext || '').toUpperCase())}</span>`;
+const patSlotById = id => pat.slots.find(s => s.id === id);
+
+async function openPat(visitId, push = true) {
+  const r = await api(`/api/visits/${visitId}/pat`, {method: 'POST'});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { $('#toast').textContent = j.error || 'เปิด PAT Document ไม่สำเร็จ'; return; }
+  pat = j; patSlot = null; patFilter = 'all'; patFoldTouched = false;
+  $('#layout').hidden = true; $('#patv').hidden = false;
+  if (push) history.pushState({pat: visitId}, '');
+  renderBar(); window.scrollTo({top: 0}); renderPat();
+}
+function closePat(fromPop = false) {
+  if (!pat) return;
+  pat = null; patSlot = null;
+  document.body.classList.remove('picking');
+  $('#patv').hidden = true; $('#layout').hidden = false;
+  if (!fromPop && history.state?.pat) history.back();
+  refreshSite();                                   // อัปเดตสถานะ PAT ในหน้ารูปของ Site
+}
+window.addEventListener('popstate', () => { if (pat) closePat(true); });   // ปุ่มย้อนกลับของมือถือ
+$('#patback').addEventListener('click', () => closePat());
+
+// รูปทั้งหมดของ Site จัดกลุ่มตามครั้งที่ไป ครั้งที่เปิด PAT อยู่แสดงก่อน
+function patPhotoGroups() {
+  if (!site) return [];
+  return [...site.visits].sort((a, b) => (b.id === pat.visit_id) - (a.id === pat.visit_id)
+    || b.visit_date.localeCompare(a.visit_date));
+}
+function slotsUsing(photoId) {
+  return pat.slots.filter(s => s.photos.some(p => p.id === photoId)).map(s => s.code);
+}
+
+function renderPat() {
+  if (!pat) return;
+  const sm = pat.summary;
+  $('#patsub').textContent = `${pat.non_mobile_no}${pat.site_name ? ' ' + pat.site_name : ''} · ${pat.type_name} ${fdate(pat.visit_date)}`;
+  const chip = $('#patchip'); chip.className = 'chip ' + pat.status;
+  chip.textContent = chipText({status: pat.status, missing: sm.missing.length})
+    + (pat.status === 'reported' && pat.reported_by ? ` โดย ${pat.reported_by}` : '');
+  $('#patmeter').style.width = Math.round((sm.filled + sm.na) / sm.total * 100) + '%';
+  const miss = sm.missing.length;
+  $('#patcount').textContent = `มีรูป ${sm.filled} · ไม่ใช้ ${sm.na} · ยังขาด ${miss} จาก ${sm.total} ช่อง`
+    + (miss ? ` (ขาด ${sm.missing.slice(0, 8).join(', ')}${miss > 8 ? ' …' : ''})` : ' ครบทุกช่องแล้ว');
+  document.querySelectorAll('.fchip').forEach(b => b.setAttribute('aria-pressed', b.dataset.f === patFilter));
+
+  // รายการช่อง แยกตาม Section
+  const show = s => patFilter === 'all' || (patFilter === 'filled' && s.photos.length)
+    || (patFilter === 'na' && s.na) || (patFilter === 'missing' && !s.photos.length && !s.na);
+  let html = '', lastSec = null;
+  for (const s of pat.slots) {
+    if (!show(s)) continue;
+    if (s.section !== lastSec) {
+      html += `<h3 class="sec">${esc(s.section)}. ${esc(s.section_name)}</h3>`; lastSec = s.section;
+    }
+    const st = s.photos.length ? 'done' : s.na ? 'na' : 'miss';
+    html += `<div class="slot ${st}${patSlot === s.id ? ' active' : ''}" data-slot="${s.id}">
+      <div class="sh"><span class="code">${esc(s.code)}</span><span class="sn">${esc(s.name)}</span>
+        <span class="st">${st === 'done' ? `✓ ${s.photos.length} รูป` : st === 'na' ? 'ไม่ใช้' : 'ยังขาด'}</span></div>
+      <div class="sp">${s.photos.map((p, i) => `<div class="at">${thumbHtml(p)}
+          <button class="rm" data-rm="${s.id}:${p.id}" aria-label="เอารูปออกจากช่อง ${esc(s.code)}">&times;</button>
+          ${i > 0 ? `<button class="mv" data-mv="${s.id}:${p.id}" aria-label="เลื่อนรูปนี้ขึ้นก่อน">&lsaquo;</button>` : ''}</div>`).join('')}
+        ${s.na ? '' : `<button class="add" data-add="${s.id}">${patSlot === s.id ? 'กำลังเลือกรูป…' : '+ เพิ่มรูป'}</button>`}</div>
+      ${s.photos.length ? '' : `<label class="na"><input type="checkbox" data-na="${s.id}"${s.na ? ' checked' : ''}> ไม่ใช้กับงานนี้</label>`}
+    </div>`;
+  }
+  $('#slots').innerHTML = html || '<div class="empty"><p>ไม่มีช่องตามตัวกรองนี้</p></div>';
+  renderPicker(); renderPatBar();
+}
+
+function renderPicker() {
+  const body = $('#pickbody');
+  document.body.classList.toggle('picking', !!patSlot);
+  if (!patSlot) {
+    $('#pickttl').textContent = 'เลือกช่องก่อน';
+    $('#pickhint').textContent = 'แตะ "+ เพิ่มรูป" ที่ช่องที่ต้องการ แล้วแตะรูปเพื่อใส่หรือเอาออก';
+    body.innerHTML = ''; $('#pickdone').hidden = true; return;
+  }
+  const s = patSlotById(patSlot), inSlot = new Set(s.photos.map(p => p.id));
+  $('#pickttl').textContent = `ช่อง ${s.code} ${s.name}`;
+  $('#pickhint').textContent = `ในช่องนี้ ${s.photos.length} รูป · แตะรูปเพื่อใส่หรือเอาออก (ใส่ได้หลายรูป)`;
+  $('#pickdone').hidden = false;
+  const groups = patPhotoGroups().filter(v => v.photos.length);
+  body.innerHTML = groups.length ? groups.map(v => `<h4>${esc(v.type_name)} ${fdate(v.visit_date)}${v.id === pat.visit_id ? ' · ครั้งนี้' : ''}</h4>
+    <div class="pgrid">${v.photos.map(p => {
+      const used = slotsUsing(p.id).filter(c => c !== s.code);
+      return `<button class="pk" data-pick="${p.id}" aria-pressed="${inSlot.has(p.id)}" title="${esc(p.original_name)}">
+        ${thumbHtml(p)}<span class="ck"></span>${used.length ? `<span class="used">${esc(used.join(', '))}</span>` : ''}</button>`;
+    }).join('')}</div>`).join('') : '<div class="empty"><p>Site นี้ยังไม่มีรูป</p></div>';
+}
+
+function renderPatBar() {
+  if (!pat) return;
+  if (!patFoldTouched) $('#patfold').value = clean(`${pat.non_mobile_no} ${pat.site_name} PAT`);
+  const n = pat.slots.reduce((a, s) => a + s.photos.length, 0);
+  $('#patzip').disabled = savingDir || !n;
+  $('#patsave').hidden = !canSaveDir; $('#patsave').disabled = savingDir || !n;
+  $('#patrep').textContent = pat.status === 'reported' ? 'ยกเลิกสถานะกรอกแล้ว' : 'กรอก AIS แล้ว';
+}
+
+// บันทึกช่องหนึ่งช่อง: แสดงผลทันที แล้วส่งไปเซิร์ฟเวอร์ตามลำดับ (กันคำขอแซงกัน)
+function putSlot(sid, ids, na = false) {
+  const s = patSlotById(sid), lookup = new Map(site.visits.flatMap(v => v.photos).map(p => [p.id, p]));
+  s.photos = ids.map(id => ({...(s.photos.find(p => p.id === id) || lookup.get(id)), id}));
+  s.na = na;
+  renderPat();
+  const pid = pat.id;
+  patPending++;
+  patQueue = patQueue.then(async () => {
+    $('#pattoast').textContent = 'กำลังบันทึก…';
+    try {
+      const r = await api(`/api/pat/${pid}/slots/${sid}`, {method: 'PUT',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({photo_ids: ids, na})});
+      const j = await r.json().catch(() => ({}));
+      patPending--;
+      if (!pat || pat.id !== pid) return;
+      // ถ้ายังมีคำขอรอคิวอยู่ ให้คงภาพบนจอไว้ก่อน ไม่ทับด้วยผลของคำขอเก่า (กันภาพกระพริบเวลาแตะเร็ว ๆ)
+      if (r.ok) { if (!patPending) pat = j; $('#pattoast').textContent = patPending ? 'กำลังบันทึก…' : 'บันทึกแล้ว'; }
+      else { $('#pattoast').textContent = j.error || 'บันทึกไม่สำเร็จ'; await reloadPat(); }
+    } catch (_) {
+      patPending = Math.max(0, patPending - 1);
+      $('#pattoast').textContent = 'บันทึกไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วลองใหม่';
+      await reloadPat().catch(() => {});
+    }
+    renderPat();
+  });
+}
+async function reloadPat() {
+  if (!pat) return;
+  const r = await api(`/api/pat/${pat.id}`);
+  if (r.ok) pat = await r.json();
+}
+
+$('#slots').addEventListener('click', e => {
+  const add = e.target.closest('[data-add]'), rm = e.target.closest('[data-rm]'), mv = e.target.closest('[data-mv]');
+  if (add) {
+    patSlot = patSlot === +add.dataset.add && isWide() ? null : +add.dataset.add;
+    renderPat();
+    if (!isWide()) $('#pickbody').scrollTop = 0;
+  } else if (rm || mv) {
+    const [sid, phid] = (rm || mv).dataset[rm ? 'rm' : 'mv'].split(':').map(Number);
+    const ids = patSlotById(sid).photos.map(p => p.id), i = ids.indexOf(phid);
+    if (rm) ids.splice(i, 1); else if (i > 0) [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]];
+    putSlot(sid, ids);
+  }
+});
+$('#slots').addEventListener('change', e => {
+  const cb = e.target.closest('[data-na]'); if (!cb) return;
+  if (patSlot === +cb.dataset.na) patSlot = null;
+  putSlot(+cb.dataset.na, [], cb.checked);
+});
+$('#pickbody').addEventListener('click', e => {
+  const b = e.target.closest('[data-pick]'); if (!b || !patSlot) return;
+  const id = +b.dataset.pick, ids = patSlotById(patSlot).photos.map(p => p.id);
+  const i = ids.indexOf(id);
+  if (i >= 0) ids.splice(i, 1); else ids.push(id);
+  putSlot(patSlot, ids);
+});
+$('#pickdone').addEventListener('click', () => { patSlot = null; renderPat(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && pat && patSlot) { patSlot = null; renderPat(); } });
+document.querySelectorAll('.fchip').forEach(b => b.addEventListener('click', () => { patFilter = b.dataset.f; renderPat(); }));
+$('#patfold').addEventListener('input', e => { patFoldTouched = e.target.value.trim() !== ''; });
+
+$('#patzip').addEventListener('click', () => {
+  if (!pat) return;
+  const q = new URLSearchParams({folder: clean($('#patfold').value)});
+  $('#pattoast').textContent = 'กำลังเตรียม ZIP ตามช่อง เบราว์เซอร์จะเริ่มดาวน์โหลดเอง';
+  location.href = `/api/pat/${pat.id}/zip?` + q.toString();
+});
+$('#patsave').addEventListener('click', () => {
+  if (!pat) return;
+  const files = pat.slots.flatMap(s => s.photos.map(p => ({id: p.id, name: p.file})));
+  saveFilesToDir(files, clean($('#patfold').value) || pat.non_mobile_no, $('#pattoast'));
+});
+$('#patrep').addEventListener('click', async () => {
+  if (!pat) return;
+  const reported = pat.status !== 'reported', miss = pat.summary.missing.length;
+  if (reported && miss && !confirm(`ยังขาดรูป ${miss} ช่อง (${pat.summary.missing.slice(0, 6).join(', ')}) ยืนยันว่ากรอก AIS แล้ว?`)) return;
+  if (!reported && !confirm('ยกเลิกสถานะ "กรอก AIS แล้ว"?')) return;
+  await patQueue;
+  const r = await api(`/api/pat/${pat.id}/reported`, {method: 'POST',
+    headers: {'Content-Type': 'application/json'}, body: JSON.stringify({reported})});
+  const j = await r.json().catch(() => ({}));
+  if (r.ok) { pat = j; $('#pattoast').textContent = reported ? 'บันทึกว่ากรอก AIS แล้ว' : 'ยกเลิกสถานะแล้ว'; }
+  else $('#pattoast').textContent = j.error || 'บันทึกสถานะไม่สำเร็จ';
+  renderPat();
 });
 
 // ---------- เริ่มต้น ----------

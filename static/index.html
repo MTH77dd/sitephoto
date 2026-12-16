@@ -5,6 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <title>รูปหน้างาน</title>
+<meta name="theme-color" content="#12262B">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="รูปหน้างาน">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="icon" href="/static/icons/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -13,6 +21,8 @@
   <span class="who"><span id="me"></span><button class="btn ghost small" id="logout">ออกจากระบบ</button></span>
 </header>
 <main id="main">
+<div class="layout" id="layout">
+<div class="col-l">
 <section class="tag">
   <label for="num">เลข Non-Mobile</label>
   <input id="num" inputmode="numeric" autocomplete="off" maxlength="24" placeholder="0000000000">
@@ -37,7 +47,8 @@
   </div>
   <div class="drop" id="drop">
     <div class="picks">
-      <label class="pick"><input id="file" type="file" accept="image/*,.heic,.heif" multiple>เลือกรูป</label>
+      <!-- accept="image/*" อย่างเดียว: iPhone จะแปลงรูป HEIC เป็น JPEG ให้ตอนเลือก -->
+      <label class="pick"><input id="file" type="file" accept="image/*" multiple>เลือกรูป</label>
       <label class="pick" id="pickdir"><input id="dir" type="file" webkitdirectory multiple>เลือกทั้งโฟลเดอร์</label>
     </div>
     <p class="drophint" id="drophint">หรือลากรูปหรือโฟลเดอร์มาวางในกรอบนี้</p>
@@ -49,11 +60,16 @@
   <button class="btn full" id="go" disabled>อัปโหลด</button>
   <div class="msg" id="done" hidden></div>
 </section>
+</div>
 
+<div class="col-r" id="colr">
 <section class="panel" id="p-view" role="tabpanel" aria-labelledby="t-view" hidden>
+  <h2 class="vtitle">รูปของ Site</h2>
   <div id="vbody"></div>
   <p id="toast" role="status" aria-live="polite"></p>
 </section>
+</div>
+</div>
 
 <div class="bar" id="bar" hidden>
   <div class="fname">

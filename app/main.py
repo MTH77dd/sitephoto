@@ -1,4 +1,5 @@
 """เว็บเซิร์ฟเวอร์หลัก (Starlette) : API สำหรับ Login, Site, อัปโหลด, ดาวน์โหลด ZIP"""
+import mimetypes
 import os
 import re
 import sqlite3
@@ -24,6 +25,7 @@ from . import config, db, images, security
 from .storage import store
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+mimetypes.add_type("application/manifest+json", ".webmanifest")  # ไฟล์ข้อมูลแอปสำหรับ Add to Home Screen
 BKK = timezone(timedelta(hours=7))
 
 

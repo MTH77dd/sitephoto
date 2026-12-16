@@ -6,6 +6,8 @@ const clean = s => [...s].filter(c => !'\\/:*?"<>|'.includes(c) && c >= ' ').joi
 const fmt = b => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
 const fdate = d => new Date(d + 'T00:00:00').toLocaleDateString('th-TH', {day: 'numeric', month: 'short', year: 'numeric'});
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const wideMQ = window.matchMedia('(min-width: 1024px)');   // คอมพิวเตอร์: แสดงอัปโหลดและรูปของ Site พร้อมกัน
+const isWide = () => wideMQ.matches;
 
 let ME = null;                       // ข้อมูลผู้ใช้ + csrf + ค่าตั้ง
 let siteNo = '', site = null, lookup = 'idle';   // idle | loading | found | missing | error
@@ -62,10 +64,10 @@ function renderStatus() {
   else if (lookup === 'error') { c = 'bd'; h = 'ค้นหาไม่สำเร็จ ตรวจอินเทอร์เน็ตแล้วลองพิมพ์ใหม่'; }
   else if (site) {
     c = 'ok';
-    h = `<span>พบ Site นี้แล้ว${site.name ? ` ชื่อ <b>${esc(site.name)}</b>` : ''} มี ${photoCount(site)} รูปจาก ${site.visits.length} ครั้งที่ไป</span><button class="lnk" id="see">ดูรูปของ Site</button>`;
+    h = `<span>พบ Site นี้แล้ว${site.name ? ` ชื่อ <b>${esc(site.name)}</b>` : ''} มี ${photoCount(site)} รูปจาก ${site.visits.length} ครั้งที่ไป</span>${isWide() ? '' : '<button class="lnk" id="see">ดูรูปของ Site</button>'}`;
   } else { c = 'nw'; h = 'ยังไม่มี Site นี้ อัปโหลดรูปแรกเพื่อสร้าง Site ใหม่'; }
   el.className = c; el.innerHTML = h;
-  const b = $('#see'); if (b) b.onclick = () => setTab('view');
+  const b = $('#see'); if (b) b.onclick = showPhotos;
   $('#savename').hidden = !(site && $('#sname').value.trim() !== (site.name || ''));
 }
 
@@ -151,7 +153,7 @@ async function startUpload() {
   d.className = failCount ? 'msg bad' : 'msg';
   d.innerHTML = `${created ? 'สร้าง Site ใหม่และ' : ''}อัปโหลดสำเร็จ ${okCount} รูป${failCount ? ` ไม่สำเร็จ ${failCount} รูป (ยังอยู่ในรายการ)` : ''}${dupCount ? ` มีรูปซ้ำกับที่เคยอัป ${dupCount} รูป` : ''} <button class="lnk" id="see2">ดูรูปของ Site</button>`;
   d.hidden = false;
-  $('#see2').onclick = () => setTab('view');
+  $('#see2').onclick = showPhotos;
   await refreshSite();
 }
 
@@ -172,7 +174,7 @@ function renderView() {
 }
 
 function renderBar() {
-  const on = tab === 'view' && sel.size > 0;
+  const on = (isWide() || tab === 'view') && sel.size > 0;
   $('#bar').hidden = !on; $('#main').classList.toggle('withbar', on);
   if (!foldTouched) $('#fold').value = site ? clean(site.non_mobile_no + (site.name ? ' ' + site.name : '')) : '';
   $('#selc').textContent = `เลือกแล้ว ${sel.size} รูป`;
@@ -183,9 +185,17 @@ function renderAll() { renderStatus(); renderUpload(); renderView(); renderBar()
 
 function setTab(t) {
   tab = t;
-  for (const k of ['up', 'view']) { $('#t-' + k).setAttribute('aria-selected', k === t); $('#p-' + k).hidden = k !== t; }
+  for (const k of ['up', 'view']) {
+    $('#t-' + k).setAttribute('aria-selected', k === t);
+    $('#p-' + k).hidden = isWide() ? false : k !== t;      // จอกว้างแสดงทั้งสองส่วนเสมอ
+  }
   renderBar();
 }
+function showPhotos() {
+  if (isWide()) $('#colr').scrollIntoView({behavior: 'smooth', block: 'start'});
+  else { setTab('view'); window.scrollTo({top: 0}); }
+}
+wideMQ.addEventListener('change', () => { setTab(tab); renderStatus(); });
 
 // ---------- เหตุการณ์ ----------
 let timer = 0;
@@ -193,6 +203,9 @@ $('#num').addEventListener('input', () => {
   clearTimeout(timer); timer = setTimeout(doLookup, 300);
   if (nameFromSite) { $('#sname').value = ''; nameFromSite = false; }   // เปลี่ยนเลข = ล้างชื่อของ Site เดิม
   site = null; lookup = 'idle'; renderAll();
+});
+$('#num').addEventListener('keydown', e => {             // กด Enter เพื่อค้นหาทันที
+  if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); doLookup(); }
 });
 $('#sname').addEventListener('input', () => { if (!site) nameFromSite = false; renderStatus(); renderUpload(); });
 $('#savename').addEventListener('click', async () => {
@@ -312,7 +325,7 @@ $('#zip').addEventListener('click', () => {
   location.href = '/api/zip?' + q.toString();     // ให้เบราว์เซอร์ดาวน์โหลดเอง ไม่ต้องเก็บไฟล์ใหญ่ไว้ในหน่วยความจำ
 });
 // ---------- บันทึกลงโฟลเดอร์ในเครื่องโดยตรง (Chrome/Edge บนคอมพิวเตอร์, ต้องเป็น https หรือ localhost) ----------
-const canSaveDir = 'showDirectoryPicker' in window && window.isSecureContext;
+const canSaveDir = 'showDirectoryPicker' in window && window.isSecureContext && !/Android|iPhone|iPad/i.test(navigator.userAgent);
 if (canSaveDir) {
   $('#savedir').hidden = false;
   $('#zip').classList.add('ghost');                 // ให้ปุ่มบันทึกลงโฟลเดอร์เป็นปุ่มหลัก
@@ -391,5 +404,6 @@ $('#logout').addEventListener('click', async () => {
   $('#vtype').innerHTML = ME.visit_types.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
   $('#vdate').value = ME.today; $('#vdate').max = ME.today;
   if (ME.non_mobile_length) $('#numhint').textContent = `${ME.non_mobile_length} หลัก พิมพ์มีขีดหรือเว้นวรรคได้ ระบบตัดให้เอง`;
+  setTab('up');
   renderAll();
 })();

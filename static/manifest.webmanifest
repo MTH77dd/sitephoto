@@ -1,0 +1,16 @@
+{
+  "name": "รูปหน้างาน",
+  "short_name": "รูปหน้างาน",
+  "description": "จัดเก็บและค้นหารูปรายงานหน้างานติดตั้งด้วยเลข Non-Mobile",
+  "lang": "th",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F0F4F5",
+  "theme_color": "#12262B",
+  "icons": [
+    {"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "/static/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
